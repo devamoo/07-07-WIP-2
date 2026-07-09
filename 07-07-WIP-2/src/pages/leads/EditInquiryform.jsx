@@ -1,0 +1,722 @@
+import { useEffect, useMemo, useState } from "react";
+import { GrLocation } from "react-icons/gr";
+import { Loader2 } from "lucide-react";
+import { useForm } from "react-hook-form";
+import { yupResolver } from "@hookform/resolvers/yup";
+import * as yup from "yup";
+import InputField from "../../components/InputField";
+import Modal from "../../components/Modal";
+
+const editInquirySchema = yup.object().shape({
+  fullName: yup.string().required("Full Name is required"),
+  phoneNumber: yup
+    .string()
+    .required("Phone Number is required")
+    .transform((v) => v?.replace(/\s/g, ""))
+    .matches(/^\d{10}$/, "Must be a 10-digit number"),
+  email: yup
+    .string()
+    .required("Email Address is required")
+    .trim()
+    .matches(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Enter a valid email address"),
+  // Lead-intake extras — all optional. WhatsApp, when entered, must be 10 digits.
+  whatsappNumber: yup
+    .string()
+    .transform((v) => (v ? v.replace(/\s/g, "") : v))
+    .matches(/^\d{10}$/, {
+      message: "Must be a 10-digit number",
+      excludeEmptyString: true,
+    })
+    .notRequired(),
+  referralPersonName: yup.string().when("inquirySource", {
+    is: "Referral",
+    then: (s) => s.required("Referral Person Name is required"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  referralPersonEmail: yup.string().when("inquirySource", {
+    is: "Referral",
+    then: (s) =>
+      s
+        .required("Referral Person Email is required")
+        .trim()
+        .matches(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Enter a valid email address"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  serviceTrack: yup.string().required("Project type is required"),
+  quotePreset: yup.string().when("serviceTrack", {
+    is: "Interiors",
+    then: (s) => s.required("Property Preset is required"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  propertyType: yup.string().when("serviceTrack", {
+    is: "Interiors",
+    then: (s) => s.required("Property Type is required"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  projectIntent: yup.string().when("serviceTrack", {
+    is: "Architecture",
+    then: (s) => s.required("Project intent is required"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  plotArea: yup.string().when("serviceTrack", {
+    is: "Architecture",
+    then: (s) => s.required("Plot area is required"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  landOwnership: yup.string().when("serviceTrack", {
+    is: "Architecture",
+    then: (s) => s.required("Land ownership is required"),
+    otherwise: (s) => s.notRequired(),
+  }),
+  location: yup.string().required("Location is required"),
+});
+import {
+  getPreset,
+  getPresetKeys,
+  computeTotals,
+  generateInvestmentBands,
+  getPropertyTypesForPreset,
+  getConfigForType,
+} from "../../data/QuotePresets";
+import { formatSizeRange } from "../../utils/sizeRangeValidation";
+import {
+  PROJECT_INTENTS,
+  LAND_OWNERSHIP,
+  CLIENT_TYPES,
+  CONTACT_PERSON_ROLES,
+  PROPERTY_STATUSES,
+  SITE_VISIT_OPTIONS,
+  REQUIREMENT_TYPES,
+  BUILDING_USES,
+  resolveServiceTrack,
+} from "../../data/serviceTrack";
+import TrackPicker from "../../components/TrackPicker";
+
+const INITIAL_FORM_STATE = {
+  fullName: "",
+  phoneNumber: "",
+  email: "",
+  inquirySource: "",
+  referralPersonName: "",
+  referralPersonEmail: "",
+  investmentRange: "",
+  processionDate: "",
+  location: "",
+  inquiryStatus: "",
+  architecturalNotes: "",
+  // Lead intake — quick qualification (both tracks).
+  whatsappNumber: "",
+  clientType: "",
+  contactPersonRole: "",
+  propertyStatus: "",
+  siteVisitRequired: "",
+  nextFollowUpDate: "",
+  serviceTrack: "Interiors",
+  quotePreset: "",
+  quoteSizeRange: "",
+  propertyType: "",
+  projectName: "",
+  projectIntent: "",
+  requirementType: "",
+  buildingUse: "",
+  plotArea: "",
+  plotNumber: "",
+  landOwnership: "",
+  siteAddress: "",
+  targetCompletion: "",
+  indicativeBudget: "",
+};
+
+const inquirySources = [
+  "Referral",
+  "Walk-in",
+  "Social Media",
+  "Website",
+  "Cold Call",
+  "Other",
+];
+
+const CLIENT_INFO_FIELDS = [
+  {
+    name: "fullName",
+    label: "Full Name",
+    type: "text",
+    placeholder: "Enter full name",
+  },
+  {
+    name: "phoneNumber",
+    label: "Phone Number",
+    type: "tel",
+    placeholder: "10-digit number",
+  },
+  {
+    name: "email",
+    label: "Email Address",
+    type: "email",
+    placeholder: "example@domain.com",
+  },
+  {
+    name: "inquirySource",
+    label: "Inquiry Source",
+    type: "select",
+    options: inquirySources,
+  },
+];
+
+const PROJECT_DETAIL_FIELDS = [
+  { name: "processionDate", label: "Possession Date", type: "date" },
+  {
+    name: "location",
+    label: "City / Location",
+    type: "text",
+    placeholder: "e.g. Chennai, Tamil Nadu",
+    icon: GrLocation,
+  },
+];
+
+const SectionHeader = ({ children, hint }) => (
+  <div className="mb-4">
+    <h2 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-widest text-select-blue">
+      <span className="w-0.5 h-3.5 bg-select-blue rounded-full shrink-0" />
+      {children}
+    </h2>
+    {hint && <p className="text-[11px] text-text-subtle mt-1 ml-3.5">{hint}</p>}
+  </div>
+);
+
+const formatLakhs = (rupees) => {
+  if (rupees >= 10000000) return `₹${(rupees / 10000000).toFixed(2)}Cr`;
+  if (rupees >= 100000) return `₹${(rupees / 100000).toFixed(1)}L`;
+  if (rupees >= 1000) return `₹${Math.round(rupees / 1000)}K`;
+  return `₹${Math.round(rupees).toLocaleString("en-IN")}`;
+};
+
+function EditInquiryform({ initialData, onClose, onAddLead }) {
+  const presetKeys = useMemo(() => getPresetKeys(), []);
+
+  const {
+    register,
+    handleSubmit,
+    setValue,
+    watch,
+    reset,
+    trigger,
+    formState: { errors },
+  } = useForm({
+    resolver: yupResolver(editInquirySchema),
+    defaultValues: INITIAL_FORM_STATE,
+  });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const quotePreset = watch("quotePreset");
+  const propertyType = watch("propertyType");
+  const investmentRange = watch("investmentRange");
+  const inquirySource = watch("inquirySource");
+  const serviceTrack = watch("serviceTrack");
+  const isArch = serviceTrack === "Architecture";
+
+  useEffect(() => {
+    if (!initialData) return;
+
+    // Stored format is "DD.MM.YYYY"; the date input wants "YYYY-MM-DD".
+    let processionDate = "";
+    if (initialData.possessionDate) {
+      const parts = initialData.possessionDate.split(".");
+      processionDate =
+        parts.length === 3
+          ? `${parts[2]}-${parts[1]}-${parts[0]}`
+          : initialData.possessionDate;
+    }
+
+    // Keep the lead's saved preset if it still exists; otherwise leave it empty
+    // so the user selects one — never fall back to a default preset.
+    const presetKey = presetKeys.includes(initialData.quotePreset)
+      ? initialData.quotePreset
+      : "";
+
+    // Keep the saved propertyType only if it's valid for the preset; otherwise
+    // leave it empty for the user to pick — no default type is pre-selected.
+    const allowed = presetKey ? getPropertyTypesForPreset(presetKey) : [];
+    const resolvedPropertyType =
+      initialData.propertyType && allowed.includes(initialData.propertyType)
+        ? initialData.propertyType
+        : "";
+
+    const liveCfg =
+      presetKey && resolvedPropertyType
+        ? getConfigForType(presetKey, resolvedPropertyType)
+        : null;
+    const resolvedSizeRange =
+      liveCfg?.sizeRange || initialData.quoteSizeRange || "";
+
+    reset({
+      fullName: initialData.clientName || "",
+      phoneNumber: initialData.phone || "",
+      email: initialData.email || "",
+      inquirySource: initialData.inquirySource || "",
+      referralPersonName: initialData.referralPersonName || "",
+      referralPersonEmail: initialData.referralPersonEmail || "",
+      investmentRange: initialData.investment || "",
+      processionDate,
+      location: initialData.location || "",
+      inquiryStatus: initialData.status || "",
+      architecturalNotes: initialData.architecturalNotes || "",
+      whatsappNumber: initialData.whatsappNumber || "",
+      clientType: initialData.clientType || "",
+      contactPersonRole: initialData.contactPersonRole || "",
+      propertyStatus: initialData.propertyStatus || "",
+      siteVisitRequired: initialData.siteVisitRequired || "",
+      nextFollowUpDate: initialData.nextFollowUpDate || "",
+      serviceTrack: resolveServiceTrack(initialData),
+      quotePreset: presetKey,
+      quoteSizeRange: resolvedSizeRange,
+      propertyType: resolvedPropertyType,
+      projectName: initialData.projectName || "",
+      projectIntent: initialData.projectIntent || "",
+      requirementType: initialData.requirementType || "",
+      buildingUse: initialData.buildingUse || "",
+      plotArea: initialData.plotArea || "",
+      plotNumber: initialData.plotNumber || "",
+      landOwnership: initialData.landOwnership || "",
+      siteAddress: initialData.siteAddress || "",
+      targetCompletion: initialData.targetCompletion || "",
+      indicativeBudget: initialData.indicativeBudget || "",
+    });
+  }, [initialData, presetKeys, reset]);
+
+  const activePreset = useMemo(() => getPreset(quotePreset), [quotePreset]);
+
+  const presetTotals = useMemo(() => {
+    const cfg = getConfigForType(quotePreset, propertyType);
+    return cfg ? computeTotals(cfg.scopeItems || []) : null;
+  }, [quotePreset, propertyType]);
+
+  // Baseline = sum of the preset's scope (incl. GST). No property-type scaling.
+  const baseline = presetTotals?.grandTotal || 0;
+
+  // Investment-range bands derived from the baseline. If the saved value isn't
+  // in the generated bands (e.g. an older record), prepend it so the select
+  // still renders it as the current choice.
+  const investmentBands = useMemo(() => {
+    const bands = generateInvestmentBands(baseline);
+    if (investmentRange && !bands.includes(investmentRange)) {
+      return [investmentRange, ...bands];
+    }
+    return bands;
+  }, [baseline, investmentRange]);
+
+  useEffect(() => {
+    if (quotePreset && propertyType) {
+      const cfg = getConfigForType(quotePreset, propertyType);
+      if (cfg) {
+        setValue("quoteSizeRange", cfg.sizeRange || "");
+      }
+    }
+  }, [quotePreset, propertyType, setValue]);
+
+  const handlePresetChange = (e) => {
+    const key = e.target.value;
+    setValue("quotePreset", key, { shouldValidate: true });
+    // Property Type must be chosen by the user — don't auto-select the preset's
+    // first type. Clear it (and the derived size range) so they pick explicitly.
+    // Don't validate on clear: the "required" error should surface on submit or
+    // when they pick a type, not the instant a preset is chosen.
+    setValue("propertyType", "", { shouldValidate: false });
+    setValue("quoteSizeRange", "");
+  };
+
+  const onSubmit = async (data) => {
+    setIsSubmitting(true);
+    try {
+      // Older consumers (LeadEdit.jsx, table column "scope") read `projectScope`.
+      // Interiors → property type; Architecture → project intent.
+      await onAddLead?.({
+        ...data,
+        projectScope: isArch ? data.projectIntent : data.propertyType,
+      });
+      onClose?.();
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const field = (cfg) => (
+    <InputField
+      key={cfg.name}
+      name={cfg.name}
+      label={cfg.label}
+      type={cfg.type}
+      register={register(cfg.name)}
+      error={errors[cfg.name]?.message}
+      placeholder={cfg.placeholder}
+      options={cfg.options}
+      icon={cfg.icon}
+    />
+  );
+
+  const footer = (
+    <div className="flex justify-end items-center gap-4">
+      <button
+        type="button"
+        onClick={onClose}
+        disabled={isSubmitting}
+        className="px-5 py-2.5 rounded-lg border border-border text-sm font-medium text-text-muted hover:bg-bg-soft transition-all disabled:opacity-50"
+      >
+        Cancel
+      </button>
+      <button
+        type="submit"
+        form="edit-inquiry-form"
+        disabled={isSubmitting}
+        className="min-w-[140px] flex items-center justify-center gap-2 px-7 py-2.5 rounded-lg bg-select-blue text-white text-sm font-medium hover:bg-primary shadow-sm transition-all disabled:opacity-70 disabled:cursor-not-allowed"
+      >
+        {isSubmitting ? (
+          <>
+            <Loader2 size={14} className="animate-spin" />
+            Saving…
+          </>
+        ) : (
+          "Save Changes"
+        )}
+      </button>
+    </div>
+  );
+
+  return (
+    <Modal
+      title="Edit Inquiry"
+      subtitle="Update client and property details"
+      onClose={isSubmitting ? undefined : onClose}
+      footer={footer}
+    >
+      <form id="edit-inquiry-form" onSubmit={handleSubmit(onSubmit)} noValidate>
+        {/* ── Client Information ─────────────────────────────────────── */}
+        <div className="mb-6">
+          <SectionHeader>Client Information</SectionHeader>
+          <div className="grid grid-cols-2 gap-4">
+            {CLIENT_INFO_FIELDS.slice(0, 2).map(field)}
+          </div>
+          <div className="grid grid-cols-2 gap-4 mt-4">
+            {CLIENT_INFO_FIELDS.slice(2, 4).map(field)}
+          </div>
+
+          {/* Referral-specific fields — shown only when inquirySource is 'Referral' */}
+          <div className={inquirySource === "Referral" ? "grid grid-cols-2 gap-4 mt-4" : "hidden"}>
+            <InputField
+              name="referralPersonName"
+              label="Referral Person Name"
+              type="text"
+              register={register("referralPersonName")}
+              error={errors.referralPersonName?.message}
+              placeholder="Name of the referring person"
+            />
+            <InputField
+              name="referralPersonEmail"
+              label="Referral Person Email"
+              type="email"
+              register={register("referralPersonEmail")}
+              error={errors.referralPersonEmail?.message}
+              placeholder="referrer@domain.com"
+            />
+          </div>
+        </div>
+
+        <div className="border-t border-border mb-6" />
+
+        {/* ── Lead Intake — quick qualification (both tracks) ─────────── */}
+        <div className="mb-6">
+          <SectionHeader hint="Fast qualification fields for ownership, visit planning, and next action.">
+            Lead Intake
+          </SectionHeader>
+          <div className="grid grid-cols-2 gap-4">
+            <InputField
+              name="whatsappNumber"
+              label="WhatsApp Number"
+              type="tel"
+              register={register("whatsappNumber")}
+              error={errors.whatsappNumber?.message}
+              placeholder="10-digit number"
+            />
+            <InputField
+              name="clientType"
+              label="Client Type"
+              type="select"
+              register={register("clientType")}
+              options={CLIENT_TYPES}
+              error={errors.clientType?.message}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4 mt-4">
+            <InputField
+              name="contactPersonRole"
+              label="Contact Person Role"
+              type="select"
+              register={register("contactPersonRole")}
+              options={CONTACT_PERSON_ROLES}
+              error={errors.contactPersonRole?.message}
+            />
+            <InputField
+              name="propertyStatus"
+              label="Property Status"
+              type="select"
+              register={register("propertyStatus")}
+              options={PROPERTY_STATUSES}
+              error={errors.propertyStatus?.message}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4 mt-4">
+            <InputField
+              name="siteVisitRequired"
+              label="Site Visit Required"
+              type="select"
+              register={register("siteVisitRequired")}
+              options={SITE_VISIT_OPTIONS}
+              error={errors.siteVisitRequired?.message}
+            />
+            <InputField
+              name="nextFollowUpDate"
+              label="Next Follow-up Date"
+              type="date"
+              register={register("nextFollowUpDate")}
+              error={errors.nextFollowUpDate?.message}
+            />
+          </div>
+        </div>
+
+        <div className="border-t border-border mb-6" />
+
+        {/* ── Project Type (the one branch that drives everything) ────── */}
+        <div className="mb-6">
+          <SectionHeader hint="What are we doing for this client? This sets the whole pipeline.">
+            Project Type
+          </SectionHeader>
+          <TrackPicker
+            value={serviceTrack}
+            onChange={(v) =>
+              setValue("serviceTrack", v, { shouldValidate: true })
+            }
+          />
+          {errors.serviceTrack?.message && (
+            <p className="text-red-500 text-[10px] mt-1">
+              {errors.serviceTrack.message}
+            </p>
+          )}
+        </div>
+
+        {/* ── Property Configuration — Interiors only (preset-driven) ── */}
+        {!isArch && (
+        <div className="mb-6">
+          <SectionHeader hint="The preset defines which property types it can be used for — pick one here.">
+            Property Configuration
+          </SectionHeader>
+          <div className="grid grid-cols-2 gap-4">
+            <InputField
+              name="quotePreset"
+              label="Property Preset"
+              type="select"
+              register={register("quotePreset")}
+              onChange={handlePresetChange}
+              options={presetKeys}
+              error={errors.quotePreset?.message}
+            />
+            <InputField
+              name="propertyType"
+              label="Property Type"
+              type="select"
+              register={register("propertyType")}
+              onChange={() => trigger("propertyType")}
+              options={getPropertyTypesForPreset(quotePreset)}
+              error={errors.propertyType?.message}
+            />
+          </div>
+
+          {activePreset && (
+            <div className="mt-3 rounded-lg border border-bordergray bg-bg-soft px-3 py-2.5 ml-3.5">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px]">
+                <span className="flex items-center gap-1.5">
+                  <span className="text-text-subtle uppercase tracking-wider text-[10px] font-semibold">
+                    Size Range
+                  </span>
+                  <strong className="text-text">
+                    {formatSizeRange(getConfigForType(quotePreset, propertyType)?.sizeRange)}
+                  </strong>
+                </span>
+                {presetTotals && (
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-text-subtle uppercase tracking-wider text-[10px] font-semibold">
+                      Baseline
+                    </span>
+                    <strong className="text-text">
+                      {formatLakhs(baseline)}
+                    </strong>
+                    <span className="text-text-subtle">incl. GST</span>
+                  </span>
+                )}
+              </div>
+              <p className="text-[10.5px] text-text-subtle mt-1.5">
+                Edit these values in <strong> → Proposal Master</strong>.
+              </p>
+            </div>
+          )}
+        </div>
+        )}
+
+        {/* ── Architecture Project — Architecture only ──────────────── */}
+        {isArch && (
+          <div className="mb-6">
+            <SectionHeader hint="Building from land/intent — no package preset. Pricing follows the feasibility study, not a quote.">
+              Architecture Project
+            </SectionHeader>
+            <div className="grid grid-cols-2 gap-4">
+              <InputField
+                name="projectName"
+                label="Project Name"
+                type="text"
+                placeholder="e.g. Kapoor Residence"
+                register={register("projectName")}
+                error={errors.projectName?.message}
+              />
+              <InputField
+                name="projectIntent"
+                label="Project Intent"
+                type="select"
+                register={register("projectIntent")}
+                options={PROJECT_INTENTS}
+                error={errors.projectIntent?.message}
+              />
+              <InputField
+                name="requirementType"
+                label="Requirement Type"
+                type="select"
+                register={register("requirementType")}
+                options={REQUIREMENT_TYPES}
+                error={errors.requirementType?.message}
+              />
+              <InputField
+                name="buildingUse"
+                label="Building Use"
+                type="select"
+                register={register("buildingUse")}
+                options={BUILDING_USES}
+                error={errors.buildingUse?.message}
+              />
+              <InputField
+                name="landOwnership"
+                label="Land Ownership"
+                type="select"
+                register={register("landOwnership")}
+                options={LAND_OWNERSHIP}
+                error={errors.landOwnership?.message}
+              />
+              <InputField
+                name="plotArea"
+                label="Plot Area"
+                type="text"
+                placeholder="e.g. 2400 sqft"
+                register={register("plotArea")}
+                error={errors.plotArea?.message}
+              />
+              <InputField
+                name="plotNumber"
+                label="Plot / Survey No."
+                type="text"
+                placeholder="e.g. 142/3B"
+                register={register("plotNumber")}
+                error={errors.plotNumber?.message}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="border-t border-border mb-6" />
+
+        {/* ── Project Details (commercials + timeline + location) ────── */}
+        <div className="mb-6">
+          <SectionHeader>Project Details</SectionHeader>
+          {!isArch ? (
+            <div className="grid grid-cols-2 gap-4">
+              <InputField
+                name="investmentRange"
+                label="Investment Range"
+                type="select"
+                register={register("investmentRange")}
+                options={investmentBands}
+                placeholder={
+                  investmentBands.length
+                    ? "Choose a range"
+                    : "Pick a preset first"
+                }
+                error={errors.investmentRange?.message}
+              />
+              {PROJECT_DETAIL_FIELDS.slice(0, 1).map(field)}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4">
+              <InputField
+                name="indicativeBudget"
+                label="Construction Budget"
+                type="text"
+                placeholder="e.g. ₹2-2.5 Cr"
+                register={register("indicativeBudget")}
+                error={errors.indicativeBudget?.message}
+              />
+              <InputField
+                name="targetCompletion"
+                label="Target Completion"
+                type="date"
+                register={register("targetCompletion")}
+                error={errors.targetCompletion?.message}
+              />
+            </div>
+          )}
+          {isArch ? (
+            <div className="grid grid-cols-2 gap-4 mt-4">
+              <InputField
+                name="siteAddress"
+                label="Site Address"
+                type="text"
+                placeholder="Door no, street, landmark"
+                register={register("siteAddress")}
+                error={errors.siteAddress?.message}
+              />
+              <InputField
+                name="location"
+                label="City"
+                type="text"
+                placeholder="e.g. Chennai"
+                register={register("location")}
+                error={errors.location?.message}
+                icon={GrLocation}
+              />
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 mt-4">
+              {PROJECT_DETAIL_FIELDS.slice(1).map(field)}
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-border mb-6" />
+
+        {/* ── Notes ──────────────────────────────────────────────────── */}
+        <div className="mb-2">
+          <SectionHeader hint="Status is changed from the lead detail page — Mark Qualified, Send Proposal, Mark Won, etc.">
+            Notes
+          </SectionHeader>
+
+          <InputField
+            type="textarea"
+            name="architecturalNotes"
+            label="Architectural Notes"
+            register={register("architecturalNotes")}
+            error={errors.architecturalNotes?.message}
+            placeholder="Mention design preferences, mood, or constraints…"
+            rows={4}
+          />
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export default EditInquiryform;
